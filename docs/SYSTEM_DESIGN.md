@@ -433,7 +433,7 @@ The current runtime supports text-only generation with the pinned Gemma 4
 26B-A4B instruction checkpoint. The source model supports image input, but
 TurboFieldfare omits its vision tower.
 
-The Mac app offers 4K, 8K, 16K, 32K, and 64K context lengths. Published app
+The Mac app offers 4K, 8K, 16K, 32K, 64K, and experimental 128K context lengths. Published app
 and CLI acceptance evidence covers up to 4K. Vision input, training,
 fine-tuning, server batching, remote serving, and general model support are
 outside the current scope. The optional HTTP server is loopback-only, owns one

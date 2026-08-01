@@ -320,4 +320,12 @@ struct ServerArgumentTests {
             ])
         }
     }
+
+    @Test func accepts128KContext() throws {
+        let arguments = try ServerArguments.parse([
+            "--model", "model.gturbo",
+            "--max-context", "131072",
+        ])
+        #expect(arguments.maxContext == 131_072)
+    }
 }
