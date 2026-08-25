@@ -34,13 +34,46 @@ struct OpenAIValidationTests {
         #expect(ids.count <= 16_384 - 4_096)
     }
 
-    @Test func requiredToolChoiceIsRejected() throws {
+    @Test func requiredToolChoiceUsesOneFunctionAndForcesNonStreaming() throws {
         let data = Data(#"""
-        {"model":"m","messages":[{"role":"user","content":"x"}],"tool_choice":"required"}
+        {"model":"m","messages":[{"role":"user","content":"x"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"submit","parameters":{"type":"object"}}}]}
         """#.utf8)
         let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
+        let validated = try OpenAIRequestValidator.validate(request, modelID: "m")
+        #expect(validated.requiresToolCall)
+        #expect(!validated.stream)
+        #expect(validated.tools.map(\.name) == ["submit"])
+        #expect(validated.messages[0].role == .developer)
+    }
+
+    @Test func requiredToolChoiceRejectsStreamingOrAmbiguousTools() throws {
+        let streaming = Data(#"""
+        {"model":"m","messages":[{"role":"user","content":"x"}],"stream":true,"tool_choice":"required","tools":[{"type":"function","function":{"name":"submit","parameters":{"type":"object"}}}]}
+        """#.utf8)
+        let ambiguous = Data(#"""
+        {"model":"m","messages":[{"role":"user","content":"x"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"one","parameters":{"type":"object"}}},{"type":"function","function":{"name":"two","parameters":{"type":"object"}}}]}
+        """#.utf8)
+        for data in [streaming, ambiguous] {
+            let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
+            #expect(throws: ServerRequestError.self) {
+                try OpenAIRequestValidator.validate(request, modelID: "m")
+            }
+        }
+    }
+
+    @Test func responseFormatIsNeverSilentlyIgnored() throws {
+        let text = Data(#"""
+        {"model":"m","messages":[{"role":"user","content":"x"}],"response_format":{"type":"text"}}
+        """#.utf8)
+        let structured = Data(#"""
+        {"model":"m","messages":[{"role":"user","content":"x"}],"response_format":{"type":"json_schema","json_schema":{"name":"answer"}}}
+        """#.utf8)
+        let accepted = try OpenAIRequestValidator.validate(
+            JSONDecoder().decode(OpenAIChatRequest.self, from: text), modelID: "m")
+        #expect(!accepted.requiresToolCall)
+        let rejected = try JSONDecoder().decode(OpenAIChatRequest.self, from: structured)
         #expect(throws: ServerRequestError.self) {
-            try OpenAIRequestValidator.validate(request, modelID: "m")
+            try OpenAIRequestValidator.validate(rejected, modelID: "m")
         }
     }
 

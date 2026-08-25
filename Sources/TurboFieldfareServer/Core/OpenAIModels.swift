@@ -134,6 +134,10 @@ public struct OpenAIStreamOptions: Codable, Equatable, Sendable {
     }
 }
 
+public struct OpenAIResponseFormat: Codable, Equatable, Sendable {
+    public let type: String
+}
+
 public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let model: String
     public let messages: [OpenAIChatMessage]
@@ -147,6 +151,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let seed: UInt64?
     public let tools: [OpenAITool]?
     public let toolChoice: JSONValue?
+    public let responseFormat: OpenAIResponseFormat?
     public let parallelToolCalls: Bool?
     public let topK: Int?
     public let repetitionPenalty: Float?
@@ -162,6 +167,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         case maxTokens = "max_tokens"
         case maxCompletionTokens = "max_completion_tokens"
         case toolChoice = "tool_choice"
+        case responseFormat = "response_format"
         case parallelToolCalls = "parallel_tool_calls"
         case topK = "top_k"
         case repetitionPenalty = "repetition_penalty"
@@ -249,6 +255,7 @@ public struct ValidatedChatRequest: Sendable {
     public let includeUsage: Bool
     public let generationConfig: GenerationConfig
     public let maximumCompletionTokens: Int
+    public let requiresToolCall: Bool
 }
 
 public enum OpenAIRequestValidator {
@@ -270,6 +277,13 @@ public enum OpenAIRequestValidator {
         guard request.parallelToolCalls != false else {
             throw invalid("parallel_tool_calls=false is not supported",
                           "parallel_tool_calls", "unsupported_value")
+        }
+        if let responseFormat = request.responseFormat,
+           responseFormat.type != "text" {
+            throw invalid(
+                "structured response_format is not supported; use one function tool with tool_choice=required",
+                "response_format",
+                "unsupported_value")
         }
 
         let temperature = request.temperature ?? 0.2
@@ -299,21 +313,37 @@ public enum OpenAIRequestValidator {
         }
 
         let includeTools: Bool
+        let requiresToolCall: Bool
         switch request.toolChoice {
         case nil, .some(.string("auto")):
             includeTools = true
+            requiresToolCall = false
         case .some(.string("none")):
             includeTools = false
+            requiresToolCall = false
         case .some(.string("required")):
-            throw invalid("tool_choice=required is not supported",
-                          "tool_choice", "unsupported_value")
+            includeTools = true
+            requiresToolCall = true
         default:
             throw invalid("named tool choices are not supported",
                           "tool_choice", "unsupported_value")
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map(validateTool)
+        if requiresToolCall {
+            guard request.stream != true else {
+                throw invalid("tool_choice=required requires stream=false",
+                              "stream", "unsupported_value")
+            }
+            guard tools.count == 1 else {
+                throw invalid("tool_choice=required requires exactly one function tool",
+                              "tools", "invalid_tool_choice")
+            }
+        }
         let messages = try validateMessages(request.messages)
+        let forcedMessages = requiresToolCall
+            ? injectRequiredToolGuidance(messages)
+            : messages
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
                                       topK: topK,
@@ -321,12 +351,25 @@ public enum OpenAIRequestValidator {
                                       repetitionPenalty: repetitionPenalty,
                                       seed: request.seed,
                                       stopStrings: request.stop?.values ?? [])
-        return ValidatedChatRequest(messages: messages,
+        return ValidatedChatRequest(messages: forcedMessages,
                                     tools: tools,
                                     stream: request.stream ?? false,
                                     includeUsage: request.streamOptions?.includeUsage ?? false,
                                     generationConfig: config,
-                                    maximumCompletionTokens: maximum)
+                                    maximumCompletionTokens: maximum,
+                                    requiresToolCall: requiresToolCall)
+    }
+
+    private static func injectRequiredToolGuidance(_ messages: [GFTokenizer.Message]) -> [GFTokenizer.Message] {
+        let guidance = GFTokenizer.Message(
+            role: .developer,
+            content: "You must call the only available function. Do not provide a text response.")
+        let insertionIndex = messages.lastIndex {
+            $0.role == .system || $0.role == .developer
+        }.map { $0 + 1 } ?? 0
+        var result = messages
+        result.insert(guidance, at: insertionIndex)
+        return result
     }
 
     private static func validateTool(_ tool: OpenAITool) throws -> GFTokenizer.FunctionDefinition {

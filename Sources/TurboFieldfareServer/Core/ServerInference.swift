@@ -319,6 +319,12 @@ public actor ServerModelSession: ServerInferenceBackend {
         if needsToolTemplate, result.reason == .toolCalls, calls.isEmpty {
             throw GemmaToolCallParserError.malformed
         }
+        if request.requiresToolCall, calls.isEmpty {
+            throw ServerRequestError.invalid(
+                message: "model did not produce the required function call",
+                param: "tool_choice",
+                code: "tool_call_required")
+        }
         let tail = stopMatcher.finish()
         if !tail.isEmpty {
             content += tail
