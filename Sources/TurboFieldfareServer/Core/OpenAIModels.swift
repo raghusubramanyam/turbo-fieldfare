@@ -134,6 +134,10 @@ public struct OpenAIStreamOptions: Codable, Equatable, Sendable {
     }
 }
 
+public struct OpenAIResponseFormat: Codable, Equatable, Sendable {
+    public let type: String
+}
+
 public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let model: String
     public let messages: [OpenAIChatMessage]
@@ -147,6 +151,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let seed: UInt64?
     public let tools: [OpenAITool]?
     public let toolChoice: JSONValue?
+    public let responseFormat: OpenAIResponseFormat?
     public let parallelToolCalls: Bool?
     public let topK: Int?
     public let repetitionPenalty: Float?
@@ -162,6 +167,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         case maxTokens = "max_tokens"
         case maxCompletionTokens = "max_completion_tokens"
         case toolChoice = "tool_choice"
+        case responseFormat = "response_format"
         case parallelToolCalls = "parallel_tool_calls"
         case topK = "top_k"
         case repetitionPenalty = "repetition_penalty"
@@ -266,6 +272,7 @@ public struct ValidatedChatRequest: Sendable {
     public let includeUsage: Bool
     public let generationConfig: GenerationConfig
     public let maximumCompletionTokens: Int
+    public let requiresToolCall: Bool
     /// Every staging directory this request's image files live in. The parser
     /// and the validator's store each stage under their own lease, and a
     /// request may carry files from both, so dropping either would delete
@@ -281,7 +288,8 @@ public struct ValidatedChatRequest: Sendable {
         stream: Bool,
         includeUsage: Bool,
         generationConfig: GenerationConfig,
-        maximumCompletionTokens: Int
+        maximumCompletionTokens: Int,
+        requiresToolCall: Bool = false
     ) {
         self.messages = messages
         self.multimodalMessages = multimodalMessages
@@ -292,6 +300,7 @@ public struct ValidatedChatRequest: Sendable {
         self.includeUsage = includeUsage
         self.generationConfig = generationConfig
         self.maximumCompletionTokens = maximumCompletionTokens
+        self.requiresToolCall = requiresToolCall
         self.attachmentLeases = []
     }
 
@@ -305,6 +314,7 @@ public struct ValidatedChatRequest: Sendable {
         includeUsage: Bool,
         generationConfig: GenerationConfig,
         maximumCompletionTokens: Int,
+        requiresToolCall: Bool,
         attachmentLeases: [ServerAttachmentLease]
     ) {
         self.messages = messages
@@ -316,6 +326,7 @@ public struct ValidatedChatRequest: Sendable {
         self.includeUsage = includeUsage
         self.generationConfig = generationConfig
         self.maximumCompletionTokens = maximumCompletionTokens
+        self.requiresToolCall = requiresToolCall
         self.attachmentLeases = attachmentLeases
     }
 }
@@ -375,6 +386,13 @@ public enum OpenAIRequestValidator {
             throw invalid("parallel_tool_calls=false is not supported",
                           "parallel_tool_calls", "unsupported_value")
         }
+        if let responseFormat = request.responseFormat,
+           responseFormat.type != "text" {
+            throw invalid(
+                "structured response_format is not supported; use one function tool with tool_choice=required",
+                "response_format",
+                "unsupported_value")
+        }
 
         let temperature = request.temperature ?? 0.2
         guard temperature >= 0, temperature <= 2 else {
@@ -403,24 +421,40 @@ public enum OpenAIRequestValidator {
         }
 
         let includeTools: Bool
+        let requiresToolCall: Bool
         switch request.toolChoice {
         case nil, .some(.string("auto")):
             includeTools = true
+            requiresToolCall = false
         case .some(.string("none")):
             includeTools = false
+            requiresToolCall = false
         case .some(.string("required")):
-            throw invalid("tool_choice=required is not supported",
-                          "tool_choice", "unsupported_value")
+            includeTools = true
+            requiresToolCall = true
         default:
             throw invalid("named tool choices are not supported",
                           "tool_choice", "unsupported_value")
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map(validateTool)
-        let validatedMessages = try validateMessages(
+        if requiresToolCall {
+            guard request.stream != true else {
+                throw invalid("tool_choice=required requires stream=false",
+                              "stream", "unsupported_value")
+            }
+            guard tools.count == 1 else {
+                throw invalid("tool_choice=required requires exactly one function tool",
+                              "tools", "invalid_tool_choice")
+            }
+        }
+        let messages = try validateMessages(
             request.messages,
             preStagedImages: preStagedImages,
             attachmentLease: attachmentLease)
+        let validatedMessages = requiresToolCall
+            ? injectRequiredToolGuidance(messages)
+            : messages
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
                                       topK: topK,
@@ -437,6 +471,7 @@ public enum OpenAIRequestValidator {
                                     includeUsage: request.streamOptions?.includeUsage ?? false,
                                     generationConfig: config,
                                     maximumCompletionTokens: maximum,
+                                    requiresToolCall: requiresToolCall,
                                     attachmentLeases: validatedMessages.leases)
     }
 
@@ -510,6 +545,37 @@ public enum OpenAIRequestValidator {
         let imageFiles: [UUID: URL]
         let imageIdentities: [[String]]
         let leases: [ServerAttachmentLease]
+    }
+
+    private static func injectRequiredToolGuidance(
+        _ validated: ValidatedMessages
+    ) -> ValidatedMessages {
+        let guidance = "You must call the only available function. Do not provide a text response."
+        let insertionIndex = validated.messages.lastIndex {
+            $0.role == .system || $0.role == .developer
+        }.map { $0 + 1 } ?? 0
+
+        var messages = validated.messages
+        messages.insert(
+            GFTokenizer.Message(role: .developer, content: guidance),
+            at: insertionIndex)
+
+        var multimodal = validated.multimodal
+        multimodal?.insert(
+            MultimodalMessage(role: .developer, content: [.text(guidance)]),
+            at: insertionIndex)
+
+        var imageIdentities = validated.imageIdentities
+        if !imageIdentities.isEmpty {
+            imageIdentities.insert([], at: insertionIndex)
+        }
+
+        return ValidatedMessages(
+            messages: messages,
+            multimodal: multimodal,
+            imageFiles: validated.imageFiles,
+            imageIdentities: imageIdentities,
+            leases: validated.leases)
     }
 
     private static func validateMessages(

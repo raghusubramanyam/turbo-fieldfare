@@ -443,7 +443,7 @@ and projector live in a separate companion pack, so an installation without
 that pack has the footprint it had before. The image tower requires M2 or
 newer; text-only inference remains available on M1. See [Images](#images).
 
-The Mac app offers 4K, 8K, 16K, 32K, and 64K context lengths. Manual acceptance
+The Mac app offers 4K, 8K, 16K, 32K, 64K, and experimental 128K context lengths. Manual acceptance
 covers the Mac app at 8K and CLI stress at 64K. Audio input, video input,
 training, fine-tuning, server batching, remote serving, and general model
 support are outside the current scope. The optional HTTP server is loopback-only, owns one

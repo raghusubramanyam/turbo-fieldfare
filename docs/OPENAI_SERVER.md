@@ -194,8 +194,11 @@ execute them. The client runs the tool loop:
 5. Send the complete history and tool schemas again.
 
 The server accepts only function tools. Omit `tool_choice` or set it to `auto`
-to allow calls. Set it to `none` to disable them. The server does not support
-`required`, named tool selection, or `parallel_tool_calls: false`.
+to allow calls. Set it to `none` to disable them. For a non-streaming request,
+`tool_choice: "required"` accepts exactly one function tool, injects a native
+Gemma tool-call instruction, and fails the request if the model returns text
+instead of a call. Named tool selection and `parallel_tool_calls: false` are
+not supported.
 
 Tool schemas need a non-null object at the top level and explicit JSON Schema
 types. Nested properties and items may use nullable forms with one concrete
@@ -223,10 +226,14 @@ Supported options include `temperature`, `top_p`, `top_k`,
 `max_completion_tokens`, and function-tool fields.
 
 The server supports one model and one choice. It does not support the Responses
-API, legacy Completions, embeddings, structured output,
-batching, log probabilities, or remote model switching.
+API, legacy Completions, embeddings, constrained structured
+output, batching, log probabilities, or remote model switching. A
+`response_format` other than `{"type":"text"}` is rejected rather than
+silently ignored; use the single-required-function route when a caller needs a
+machine-readable response and validate its arguments client-side.
 
-Context length can be 4K, 8K, 16K, 32K, or 64K. The default is 16K. Larger FP16
+Context length can be 4K, 8K, 16K, 32K, 64K, or 128K. The default is 16K. 128K
+is experimental. Larger FP16
 KV contexts use more memory. On an 8 GB Mac, run one model process at a time and
 watch memory pressure.
 
